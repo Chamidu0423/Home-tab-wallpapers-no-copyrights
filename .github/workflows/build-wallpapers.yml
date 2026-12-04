@@ -1,0 +1,77 @@
+name: Build Wallpaper Manifest & Thumbnails
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "manifest.json"
+      - "thumbs/**"
+      - ".github/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ImageMagick & WebP tools
+        run: sudo apt-get update && sudo apt-get install -y imagemagick webp
+
+      - name: Generate WebP thumbnails & manifest.json
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, re, subprocess
+          from pathlib import Path
+
+          exts = {".jpg", ".jpeg", ".png", ".webp"}
+          root = Path(".")
+          thumbs_dir = root / "thumbs"
+          thumbs_dir.mkdir(exist_ok=True)
+
+          items = []
+          valid_thumbs = set()
+
+          for p in sorted(root.iterdir(), key=lambda x: x.name.lower()):
+              if not p.is_file() or p.name.startswith(".") or p.suffix.lower() not in exts:
+                  continue
+              data = p.read_bytes()
+              sha = hashlib.sha256(data).hexdigest()[:12]
+              stem_id = hashlib.sha256(p.name.encode("utf-8")).hexdigest()[:16]
+              thumb_name = f"{stem_id}_{sha}.webp"
+              thumb_path = thumbs_dir / thumb_name
+              valid_thumbs.add(thumb_name)
+
+              if not thumb_path.exists():
+                  subprocess.run(
+                      ["convert", str(p), "-auto-orient", "-resize", "360x540>", "-quality", "78", str(thumb_path)],
+                      check=True,
+                  )
+
+              title = re.sub(r"[\s_-]+", " ", p.stem).strip().capitalize() or "Wallpaper"
+              items.append({
+                  "file": p.name,
+                  "thumb": f"thumbs/{thumb_name}",
+                  "title": title,
+                  "sha": sha,
+                  "size": len(data),
+              })
+
+          for existing in thumbs_dir.iterdir():
+              if existing.is_file() and existing.name not in valid_thumbs:
+                  existing.unlink()
+
+          manifest = {"version": 1, "wallpapers": items}
+          (root / "manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+          PY
+
+      - name: Commit manifest & thumbnails
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add manifest.json thumbs/
+          git diff --cached --quiet || git commit -m "chore: update wallpaper manifest and thumbnails [skip ci]"
+          git push
